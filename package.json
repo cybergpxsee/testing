@@ -1,0 +1,13 @@
+{
+  "name": "morning-report-v3",
+  "version": "4.0.0",
+  "private": true,
+  "description": "只为一个用途：把叠加图（恒指一年 × 牛熊街货重货区）渲成 PNG，作为 Discord 消息的图片附件。Discord 不内嵌网页图表，图片必须是附件。",
+  "scripts": {
+    "chart-png": "node scripts/render_chart_png.cjs"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "echarts": "^5.5.1"
+  }
+}
