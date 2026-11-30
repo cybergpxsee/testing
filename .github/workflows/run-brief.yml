@@ -1,0 +1,223 @@
+name: Run Sector Brief
+
+# 觸發方式：只留手動（workflow_dispatch）。
+# 每日排程由外部 cronjob 呼叫這個 workflow，所以刻意不加 on.schedule。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PYTHON_VERSION: '3.11'
+
+jobs:
+  build-data:
+    name: Build Market Data
+    runs-on: ubuntu-latest
+    # 抓取全域預算在 config/thresholds.yaml → sources.global_budget_seconds（預設 240s）。
+    # 舊版 30s timeout × 3 次重試 × 47 檔的最壞情況會把 20 分鐘的 job 整個拖爆。
+    timeout-minutes: 12
+    outputs:
+      report_date: ${{ steps.meta.outputs.report_date }}
+      artifact: ${{ steps.upload.outputs.artifact-name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build market data JSON
+        id: build
+        run: |
+          mkdir -p data output
+          # 失敗時不中斷，讓後面兩步仍能產出診斷摘要與半成品 artifact
+          if python3 scripts/build_market_data.py --output data/live_input.json; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            echo "build_failed=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Data quality summary
+        if: always()
+        run: |
+          {
+            echo "### 📦 資料品質"
+            echo ""
+            echo '```'
+            if [ -f data/live_input.json ]; then
+              jq -r '
+                .data_quality as $q
+                | "report_date: \($q.report_date)（距今 \($q.report_date_age_days) 天，門檻 \($q.stale_limit_days) 天）",
+                  "可用標的: \($q.usable_symbols)/\($q.expected_symbols)",
+                  "缺檔(當日): \(($q.missing_symbols|join(", ")) | if .=="" then "無" else . end)",
+                  "來源無此標的: \(($q.uncovered_symbols|join(", ")) | if .=="" then "無" else . end)",
+                  "關鍵標的缺檔: \(($q.critical_missing|join(", ")) | if .=="" then "無" else . end)",
+                  "對齊排除: \(($q.dropped_by_alignment|join(", ")) | if .=="" then "無" else . end)",
+                  "跨來源對齊: \(($q.cross_source_aligned|join(", ")) | if .=="" then "無" else . end)",
+                  "相關性去重: \(($q.dropped_by_correlation|join(", ")) | if .=="" then "無" else . end)",
+                  "大類群缺少: \(($q.missing_macro_groups|join(", ")) | if .=="" then "無" else . end)",
+                  "預算跳過: \($q.skipped_by_budget|length) 檔",
+                  "抓取耗時: \($q.elapsed_seconds)s"
+              ' data/live_input.json
+              echo ""
+              echo "來源使用統計："
+              jq -r '.data_quality.sources_used | to_entries | group_by(.value)[]
+                     | "  \(.[0].value): \(length) 檔"' data/live_input.json
+            else
+              echo "（data/live_input.json 不存在 —— 抓取階段在寫檔前就失敗）"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Extract metadata
+        id: meta
+        if: steps.build.outputs.ok == 'true'
+        run: |
+          REPORT_DATE=$(jq -r .report_date data/live_input.json)
+          echo "report_date=$REPORT_DATE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload live_input.json artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          # 名稱帶 run_id：同一天手動重跑不會因 artifact 重名整個 job 失敗
+          name: live-input-${{ steps.meta.outputs.report_date }}-${{ github.run_id }}
+          path: data/live_input.json
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Fail the job if build failed
+        if: env.build_failed == 'true'
+        run: |
+          echo "::error::build_market_data 失敗。常見原因：SPY 抓不到、或 report_date 距今過久"
+          echo "（休市日/來源延遲）。若是刻意要在休市日出報，可在指令加 --allow-stale。"
+          exit 1
+
+  render-publish:
+    name: Render, AI Enhance & Publish
+    needs: build-data
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download live_input.json
+        uses: actions/download-artifact@v4
+        with:
+          name: live-input-${{ needs.build-data.outputs.report_date }}-${{ github.run_id }}
+          path: data
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: |
+            requirements.txt
+            requirements-ai.txt
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -r requirements-ai.txt
+
+      - name: Render brief.txt
+        run: |
+          mkdir -p output
+          python3 scripts/render_brief.py \
+            --input data/live_input.json \
+            --output output/brief.txt
+
+      - name: AI independent analysis (失敗自動降級，保留原簡報)
+        continue-on-error: true
+        run: |
+          python3 scripts/ai_analysis.py \
+            --data data/live_input.json \
+            --brief output/brief.txt \
+            --output output/brief-final.txt
+          if grep -q "AI 獨立分析" output/brief-final.txt 2>/dev/null; then
+            echo "✅ AI 第二意見已啟用" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "⚠️ AI 第二意見本次未啟用（已降級為純規則引擎簡報，可能是沒金鑰/限流/模型名錯誤）" \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload brief artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: brief-final-${{ needs.build-data.outputs.report_date }}-${{ github.run_id }}
+          path: |
+            output/brief.txt
+            output/brief-final.txt
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Display final brief (for logs)
+        run: cat output/brief-final.txt
+
+      - name: Check Discord webhook is configured
+        id: hook
+        run: |
+          if [ -n "$DISCORD_WEBHOOK_URL" ]; then
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "set=false" >> "$GITHUB_OUTPUT"
+            echo "⚠️ 未設定 DISCORD_WEBHOOK_URL secret，本次未推送 Discord" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Validate Discord payload (不發送，只檢查是否踩 Discord 限制)
+        run: python3 scripts/post_to_discord.py --file output/brief-final.txt --dry-run
+
+      - name: Post to Discord
+        # 舊版寫 `if: ${{ env.DISCORD_WEBHOOK_URL != '' }}`（step 層 if 其實讀得到 env，
+        # 所以舊版能發出去）；這裡改成先做一個明確的檢查步驟，好处是沒設定時
+        # 會在行動頁寫一句「未推送」，而不是靜默跳過。
+        if: steps.hook.outputs.set == 'true'
+        run: |
+          python3 scripts/post_to_discord.py --file output/brief-final.txt --mode embed
+          # webhook 由環境變數讀取，不放命令列（避免 secret 進程序參數/log）
+
+  notify-failure:
+    name: Notify on Failure
+    needs: [build-data, render-publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Check webhook
+        id: hook
+        run: |
+          if [ -n "$DISCORD_WEBHOOK_URL" ]; then echo "set=true" >> "$GITHUB_OUTPUT"; else echo "set=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Send failure notice
+        if: steps.hook.outputs.set == 'true'
+        run: |
+          python3 scripts/post_to_discord.py --file .github/workflows/run-brief.yml --fail-note "工作流 ${{ github.workflow }} run #${{ github.run_id }} 失敗。
+          常見原因：SPY 抓取失敗、report_date 距今過久（休市日或來源延遲，必要時加 --allow-stale）。
+          本輪沒有推送任何簡報 —— 沒收到不等於今天沒輪動，是生成失敗。"
