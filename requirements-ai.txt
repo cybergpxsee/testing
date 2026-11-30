@@ -1,0 +1,2 @@
+# AI 第二意見（ai-enhance 步驟）；缺這個套件時 ai_analysis.py 會自動降級，不影響簡報輸出
+openai>=1.0

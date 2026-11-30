@@ -1,6 +1,5 @@
-yfinance
-pandas
-numpy
-openai
-mplfinance
-matplotlib
+# 核心執行依賴（GitHub Actions 的 build / render 步驟只装這個檔案）
+# 依賴拆成三個檔案：CI 裝什麼就寫什麼，不會再出現
+# 「requirements.txt 列了 openai/pytest，但 workflow 只用 pip install -q pyyaml jinja2」的脫節。
+pyyaml>=6.0
+jinja2>=3.1

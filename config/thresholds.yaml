@@ -1,0 +1,158 @@
+# 閾值與參數配置（集中管理所有魔數）
+# 所有數值均可被 build_market_data.py、generate_narrative.py 讀取
+
+# 短期狀態判定閾值（相對 SPY 的當日收益、5日收益）
+short_term:
+  # 轉強：當日相對 >= 1% 且 5日相對 >= 2%
+  turn_strong:
+    day_rel_min: 0.01
+    rel5_min: 0.02
+  # 輪入：當日相對 >= 0.3% 且 5日相對 >= 0
+  rotate_in:
+    day_rel_min: 0.003
+    rel5_min: 0.0
+  # 鈍化：當日相對 < 0 且 5日相對 >= 2%
+  fade:
+    day_rel_max: -0.0001
+    rel5_min: 0.02
+  # 轉弱：5日相對 <= -2% 且 當日相對 < -0.3%
+  turn_weak:
+    rel5_max: -0.02
+    day_rel_max: -0.003
+  # 整理：以上皆不滿足
+
+# 中期狀態判定閾值（相對 SPY 的 20日收益）
+mid_term:
+  strong_min: 0.05      # 強勢：>= +5%
+  improve_min: 0.015    # 改善：+1.5% ~ +5%
+  neutral_max: 0.015    # 中性上界
+  neutral_min: -0.015   # 中性下界（舊版沒這個鍵，code 用 -neutral_max 湊，
+                        # 同時 weak_max 也被跨過 → 「偏弱」這一檔永遠不會出現）
+  weak_max: -0.05       # 偏弱：-5% ~ -1.5%
+  # 弱勢：< -5%
+
+# 動作建議規則表（short x mid -> action）
+# 格式：{"short_status": {"mid_status": "action"}}
+action_rules:
+  "轉強":
+    "強勢": "可留意"
+    "改善": "可留意"
+    "中性": "可留意"
+    "偏弱": "觀察"
+    "弱勢": "觀察"
+  "輪入":
+    "強勢": "可留意"
+    "改善": "可留意"
+    "中性": "觀察"
+    "偏弱": "觀察"
+    "弱勢": "觀察"
+  "鈍化":
+    "強勢": "等回調"
+    "改善": "觀察"
+    "中性": "觀察"
+    "偏弱": "遠觀"
+    "弱勢": "遠觀"
+  "整理":
+    "強勢": "不追高"
+    "改善": "觀察"
+    "中性": "觀察"
+    "偏弱": "遠觀"
+    "弱勢": "遠觀"
+  "轉弱":
+    "強勢": "暫回避"
+    "改善": "暫觀察"
+    "中性": "暫觀察"
+    "偏弱": "暫回避"
+    "弱勢": "遠觀"
+
+# 連續性過濾（單一來源：code 與模板標題都讀 min_days_for_output）
+streak:
+  min_days_for_output: 3      # 連續跑贏 SPY >= 此天數才列出（模板標題會動態顯示同一個數）
+
+# 相關性過濾（主題板塊去重）
+correlation_filter:
+  enabled: true
+  window_days: 60             # 滾動相關性窗口
+  threshold: 0.95             # 相關性 > 0.95 視為高度共線（註：原註解 0.85 已修正）
+  keep_stronger: true         # 保留動能較強者（以 20日相對 SPY 收益判斷）
+                              # 注意：window_days 現在真的會被讀取，且 api.history_days 必須 > window_days
+
+# 核心板塊廣度判定（改成比例，板塊增減時不用重算魔數；一律用「絕對漲跌」計數）
+breadth:
+  expansion_ratio: 0.72       # 上漲家數/總數 >= 0.72 → 擴散（11 個板塊時約 8 個）
+  contraction_ratio: 0.55     # 下跌家數/總數 >= 0.55 → 收斂（11 個時約 6 個）
+  theme_hot_min: 3            # 主題中線強勢/改善 >= 此數才算「題材活躍」
+
+# API 抓取參數
+api:
+  history_days: 90            # 抓 90 根：相關性窗口 60 根才跑得動（舊版 40 根 → 該過濾从未执行）
+  min_history_points: 61      # 少於此根數的標的排除（腳本會依計算需求自動抬高）
+  from_date_offset_days: 260  # fromdate 往前推幾天（90 個交易日約需 130 個日曆天，留餘裕）
+  rate_limit_sleep: 0.15      # 每檔請求間隔（秒）
+
+# 資料來源降級鏈與時間預算（providers.py 讀取）
+# 重點：HTTP 200 但沒有這個標的（Nasdaq 對 IBIT/HDRO/FIVG 就是這樣）視為「來源缺檔」，
+# 換下一個來源、不重試；只有連線類錯誤才重試，且受全域預算約束。
+# 本機實測：Nasdaq 單檔常要 8–11 秒，50 檔 sequential 會花 7–9 分鐘，
+# 因此預設用 yahoo 當主來源（快）、nasdaq 當備援，並多檔併發 + 熔斷。
+sources:
+  order: [yahoo, nasdaq, stooq]
+  timeout_seconds: 8           # 單次請求 timeout（舊版 30s × 3 次，47 檔會撞爆 job timeout）
+  max_retries_per_source: 2    # 429/5xx/逾時 → 同一來源退避重試；404/無資料 → 直接換來源
+  retry_backoff_base: 1.0
+  global_budget_seconds: 360   # 全部標的抓取總預算（併發下的總牆鐘時間）
+  max_workers: 3               # 併發抓取數（4 個以上容易把 Yahoo 打到 429，反而掉檔）
+  circuit_breaker_errors: 4    # 某來源連續 N 次連線失敗 → 視為不可用，直接改用備援
+  # 三個來源都確定沒有歷史資料的標的 → 跳過抓取，並在簡報以「⚪ 來源無此標的」列示。
+  # HDRO / FIVG 已經整個從 config/sectors.yaml + assets.yaml 移除，所以這裡留空；
+  # 這個機制保留著：之後再遇到這種標的，先列在這裡可以省掉每天的重試時間，
+  # 決定放棄時再從 sectors/assets 移除。
+  known_unavailable: []
+  # 關鍵標的：缺了會讓「資金態度」判定整段失效（HYG/TLT/IWM/QQQ 找不到就回空字典、
+  # 所有相對值默認成 0）。這些標的會多跑一轮來源鏈，缺檔時簡報會紅字警示。
+  critical_symbols: [SPY, QQQ, IWM, TLT, HYG]
+  critical_extra_retries: 1
+  rate_limit_sleep: 0.1
+  cross_source_max_date_gap_days: 5   # 跨來源時，允許標的最後交易日落后基準日幾天
+  assetclass_map:             # Nasdaq assetclass 參數對映
+    stocks: stocks
+    etf: etf
+
+# 報表元數據
+report:
+  title: "📊 🇺🇸 美股板塊輪動簡報"
+  risk_disclaimer: "本簡報只反映板塊相對表現與資金輪動跡象，不構成投資建議。"
+  data_source_template: "Nasdaq/Yahoo/Stooq 降級鏈；漲幅=單日報酬減SPY單日報酬"
+  max_report_age_days: 4       # report_date 距今超過此天數 → 判定過舊，預設中止（--allow-stale 可覆蓋）
+  column_legend: "漲幅=相對SPY單日超額；絕對=本身單日漲跌；5日/20日=相對SPY超額；短期/中期=狀態詞"
+
+# 資金流向判定門檻（generate_narrative.py 讀取；舊版寫死在 code 裡）
+money_flow:
+  exit:
+    hy_rel20_max: -0.02       # 高收益債 20 日相對超額 < -2%
+    tlt_rel20_min: 0.01       # 長債 20 日相對超額 > +1%
+  rotation:
+    iwm_rel20_min: 0.02
+    tlt_rel20_max: 0.005
+  bullish_both:
+    core_up_min: 8            # 絕對上漲的核心板塊數
+  cautious_defensive:
+    trigger_count: 3
+    asset_drop_pct: -0.01     # HYG/IWM 本身單日跌幅超過 1%（絕對口徑）
+    defensive_top3_min: 2
+
+# 防守/進攻板塊分組（core_avg 用名稱關鍵字匹配）
+sector_groups:
+  defensive: ["公用", "必消", "醫療"]
+  offensive: ["科技", "金融", "工業"]
+
+# 量價分析參數（volume_analyzer.py 全部讀這裡，不再寫死）
+volume_analysis:
+  min_bars: 25                    # 少於此根數不下量價結論
+  obv_window: 20                  # OBV / 價格趨勢窗口（交易日）
+  volume_ma_window: 20            # 均量窗口（不含當日）
+  spike_threshold: 1.5            # 當日成交量 > 均量 × 1.5 視為放量
+  divergence_price_threshold: 0.02    # 20 日價格變動 > 2% 才考慮背離
+  # OBV 門檻的單位已經換掉：不再是「OBV 變動 %」（舊版那个數字會炸到 ±2000%），
+  # 而是「期間 OBV 淨變動 ÷ 日均量」，即「相當於幾天的量」。0.3 ≈ 20 天內淨吸/派 6% 的量。
+  divergence_obv_threshold: 0.30

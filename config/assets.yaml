@@ -1,0 +1,128 @@
+# 大類資產群組（用於宏觀觀察，統一採「相對 SPY」計算）
+macro_assets:
+  - group: "美股大盤"
+    symbols: ["SPY"]
+    display: "SPY"
+    category: "equity_broad"
+  - group: "大型科技"
+    symbols: ["QQQ"]
+    display: "QQQ"
+    category: "equity_broad"
+  - group: "小盤"
+    symbols: ["IWM"]
+    display: "IWM"
+    category: "equity_broad"
+  - group: "長債"
+    symbols: ["TLT"]
+    display: "TLT"
+    category: "fixed_income"
+  - group: "高收益債"
+    symbols: ["HYG"]
+    display: "HYG"
+    category: "fixed_income"
+  - group: "黃金"
+    symbols: ["GLD"]
+    display: "GLD"
+    category: "commodity"
+  - group: "商品"
+    symbols: ["DBC"]
+    display: "DBC"
+    category: "commodity"
+  - group: "比特幣"
+    symbols: ["IBIT"]
+    display: "IBIT"
+    category: "crypto"
+  - group: "中國相關"
+    symbols: ["FXI", "KWEB", "ASHR"]
+    display: "KWEB等"
+    weights: [0.4, 0.4, 0.2]
+    category: "geopolitical"
+  # 新增兩群：讓 generate_narrative 裡的「波動率」「美債」檢查真的有資料可用
+  # （舊版 code 去找 name="波動率" 的資產，但 macro_assets 裡沒有 → 那段是死代碼）
+  # 注意 VIXY 是期貨 ETN，有展期損耗，只用它的單日/20 日方向，不用它的絕對水準。
+  - group: "波動率"
+    symbols: ["VIXY"]
+    display: "VIXY"
+    category: "risk"
+  - group: "中程美債"
+    symbols: ["IEF"]
+    display: "IEF"
+    category: "fixed_income"
+
+# 資產類別映射（用於 API 端點選擇）
+# 包含所有 core_sectors + theme_sectors + macro_assets 中的 symbol
+# ⚠️ Nasdaq 對 IBIT 回 HTTP 200 但 rows=0 → 由 providers.py 自動改用 Yahoo/Stooq。
+#    HDRO（氫能）與 FIVG（5G通訊）已從本專案移除：三個來源都查無歷史資料。
+#    若某檔三個來源都拿不到，會寫進 live_input.json 的 data_quality.uncovered_symbols
+#    並在簡報上以「⚪ 來源無此標的」列示，不會靜默消失。
+asset_class:
+  # Macro assets
+  SPY: "etf"
+  VIXY: "etf"
+  IEF: "etf"
+  QQQ: "etf"
+  IWM: "etf"
+  TLT: "etf"
+  HYG: "etf"
+  GLD: "etf"
+  DBC: "etf"
+  IBIT: "etf"
+  FXI: "etf"
+  KWEB: "etf"
+  ASHR: "etf"
+
+  # Core sectors
+  XLK: "etf"
+  XLF: "etf"
+  XLV: "etf"
+  XLI: "etf"
+  XLU: "etf"
+  XLP: "etf"
+  XLB: "etf"
+  XLRE: "etf"
+  XLE: "etf"
+  XLC: "etf"
+  XLY: "etf"
+
+  # Theme sectors - AI / Hard tech
+  BOTZ: "etf"
+  SOXX: "etf"
+  SMH: "etf"
+  IGV: "etf"
+  SKYY: "etf"
+  CIBR: "etf"
+  QTUM: "etf"
+
+  # Theme sectors - Robotics
+  ROBO: "etf"
+  ARKQ: "etf"
+
+  # Theme sectors - Biotech
+  XBI: "etf"
+  ARKG: "etf"
+
+  # Theme sectors - Crypto/Fintech
+  FINX: "etf"
+
+  # Theme sectors - China/Geo
+  # KWEB already in macro
+
+  # Theme sectors - Energy transition
+  ICLN: "etf"
+  TAN: "etf"
+  LIT: "etf"
+  NLR: "etf"
+  REMX: "etf"
+
+  # Theme sectors - Digital infra
+  SRVR: "etf"
+  LITE: "stocks"
+  MU: "stocks"
+
+  # Theme sectors - Space/Defense
+  ARKX: "etf"
+  ITA: "etf"
+
+  # Theme sectors - Metaverse/Other
+  METV: "etf"
+  PHO: "etf"

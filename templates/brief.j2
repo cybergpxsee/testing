@@ -1,0 +1,68 @@
+{# templates/brief.j2 - 美股板塊輪動簡報模板
+   手機寬度有限，表格只能 6 欄（跟舊版一致）：
+     名稱 / 代碼 / 漲幅 / 5日 / 20日 / 動作
+     漲幅 = 相對 SPY 的單日超額報酬（數字）
+     5日  = 短期狀態詞（轉強/輪入/鈍化/整理/轉弱）
+     20日 = 中期狀態詞（強勢/改善/中性/偏弱/弱勢）
+   絕對漲跌與 5日/20日 的「數值」都仍在 live_input.json（AI 第二意見讀那些），
+   只是不上簡報：九欄版最寬 60 個字元寬、手機約 37 寬就會折行移位；
+   舊版六欄最寬 37，這才是能對齊的寬度。 #}
+📊 🇺🇸 美股板塊輪動簡報｜{{ report_date }}
+🗂 數據來源：{{ data_source }}
+📐 漲幅=相對SPY單日超額｜5日/20日=狀態詞（{{ status_legend }}）
+{% if dq_lines %}
+
+🧾 本次資料狀況：
+{% for line in dq_lines %}
+{{ line }}
+{% endfor %}
+{% endif %}
+
+🧭 一句話總結：
+{{ headline }}
+
+🌍 大環境觀察：
+{{ macro_headline }}
+
+🪙 大類資產
+```text
+資產   代表    漲幅  5日  20日 動作
+{% for row in macro_assets %}
+{{ row["資產"] | ljust_disp(4) }} {{ row["代表"] | ljust_disp(6) }} {{ row["漲幅"] | ljust_disp(6) }} {{ row["短期"] | ljust_disp(4) }} {{ row["中期"] | ljust_disp(4) }} {{ row["動作"] }}
+{% endfor %}
+```
+
+🧱 核心板塊（按漲幅排序）
+```text
+板塊   代碼 漲幅  5日  20日 動作
+{% for row in core_sectors %}
+{{ row["板塊"] | ljust_disp(4) }} {{ row["代碼"] | ljust_disp(4) }} {{ row["漲幅"] | ljust_disp(6) }} {{ row["短期"] | ljust_disp(4) }} {{ row["中期"] | ljust_disp(4) }} {{ row["動作"] }}
+{% endfor %}
+```
+
+🎯 主題板塊（按類別分組；相關性 > {{ corr_threshold }} 只留較強者）
+{% for cat, rows in theme_by_category.items() %}
+{{ cat_display[cat] }}
+```text
+主題   代碼 漲幅  5日  20日 動作
+{% for row in rows %}
+{{ row["主題"] | ljust_disp(5) }} {{ row["代碼"] | ljust_disp(4) }} {{ row["漲幅"] | ljust_disp(6) }} {{ row["短期"] | ljust_disp(4) }} {{ row["中期"] | ljust_disp(4) }} {{ row["動作"] }}
+{% endfor %}
+```
+{% endfor %}
+
+🔁 連續性（連續跑贏 SPY ≥ {{ min_streak }} 個交易日；是「跑贏」不是「上漲」）
+```text
+板塊   天數
+{% for row in streaks %}
+{{ row["板塊"] | ljust_disp(5) }} {{ row["連續上漲天數"] }}
+{% endfor %}
+```
+{% if not streaks %}（無符合條件者）
+{% endif %}
+
+📝 交易解讀：
+{{ interpretation }}
+
+⚠️ 風險提示：
+本簡報只反映板塊相對表現與資金輪動跡象，不構成投資建議。

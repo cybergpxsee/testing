@@ -1,0 +1,50 @@
+[project]
+name = "us-sector-rotation"
+version = "0.3.0"
+description = "US Sector Rotation Brief Generator for GitHub Actions"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyyaml>=6.0",
+    "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+ai = ["openai>=1.0"]
+dev = [
+    "ruff>=0.5.0",
+    "mypy>=1.10.0",
+    "pytest>=8.0.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["scripts"]
+
+# ruff >= 0.5 把規則選取移到 [tool.ruff.lint]；
+# 舊版把 select/ignore 放在 [tool.ruff] 底下，新版 ruff 會警告並改用預設規則。
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "W", "C4", "PTH", "RUF", "T20"]
+ignore = ["T201", "T203"]  # print, sys.stderr allowed in scripts
+
+[tool.ruff.format]
+quote-style = "single"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-v --tb=short"
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
