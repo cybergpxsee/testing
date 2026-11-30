@@ -1,0 +1,157 @@
+# 每日港股盘前简报（GitHub Actions）
+#
+# 当前用「手动触发」：Actions → Run workflow（可填 briefing_date / 选 collect_only 只采集）。
+# 若要每天自动跑，在下面的 on: 里加 schedule（cron 按 UTC 解释，08:30 北京 = 30 0 * * 1-5），
+# 并见 README「六、可选：定时触发」里的 DST 说明（美股盘后收市时点随夏/冬令时变化）。
+name: Daily HK-US Stock Briefing
+
+on:
+  workflow_dispatch:        # 手动触发（当前使用方式）；可选填 briefing_date 做补跑
+    inputs:
+      briefing_date:
+        description: '补跑日期 YYYY-MM-DD（留空=今天；注意行情源只有当前数据，补跑只重渲染快照）'
+        required: false
+        default: ''
+      collect_only:
+        description: '只采集并落 data.json，不调用模型（排查数据源时用）'
+        required: false
+        type: choice
+        options: ['no', 'yes']
+        default: 'no'
+      probe_sources:
+        description: '順帶跑期貨分鐘源探測（多打 40+ 次外部請求，平日常規跑請選 no）'
+        required: false
+        type: choice
+        options: ['no', 'yes']
+        default: 'no'
+  # 外部定时器（如 console.cron-job.org）用 GitHub REST API 触发时，
+  # 建议走 repository_dispatch：能把参数放进 JSON body，而不必拼在 URL 上。
+  #   POST /repos/{owner}/{repo}/dispatches
+  #   {"event_type":"run-briefing","client_payload":{"briefing_date":"","collect_only":"no"}}
+  repository_dispatch:
+    types: [run-briefing]
+
+concurrency:
+  group: daily-briefing
+  cancel-in-progress: false   # 排队而不是取消：手动重跑时不要把正在生成的那次砍掉
+
+permissions:
+  contents: write           # 允许把 output/ 与 state/ 提交回仓库
+
+jobs:
+  briefing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30     # 思考链长时 LLM 单次可能 3-5 分钟，加采集最坏情况放宽到 30
+    env:
+      TZ: Asia/Shanghai
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'      # 依赖缓存，每次省 20-30 秒
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # v4.0：Discord 消息里要带那张「恒指一年 × 牛熊街货重货区」图。Discord 的文字消息不能内嵌
+      # HTML/JS 图表，也不预览 SVG —— 图片只能作为附件（PNG）发出去才会在消息里显示。
+      # 所以这里准备三样东西：node、中文字体（不装则 PNG 里的中文变方块）、npm 依赖
+      # （scripts/render_chart_png.cjs 用 echarts SSR 出 SVG → @resvg/resvg-js 转 PNG，不用浏览器）。
+      # 这几步失败都不影响简报本体：main.py 发现没有 PNG 就只发文字 + md/html 附件。
+      - name: Set up Node（渲染图片附件用）
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install CJK fonts（PNG 里中文要有字体，否则是方块）
+        continue-on-error: true
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          fc-list :lang=zh | head -3 || true
+
+      - name: Install node deps（echarts + resvg-js）
+        continue-on-error: true
+        run: npm install --no-audit --no-fund --loglevel=error
+
+      - name: Offline tests（不联网；失败只提示，不阻塞手动简报）
+        continue-on-error: true
+        run: python tests/run_all.py
+
+      - name: Probe futures minute sources（opt-in；只寫入日誌，唔影響簡報成敗）
+        # 只有手動勾選 probe_sources=yes 先跑。探測器自帶控制組（^HSI 5m、ES=F 5m、
+        # 新浪期貨日線）：控制組 ✅ 而目標路 ❌ → 真冇數據；控制組都 ❌ → 網絡/端點問題。
+        # 用 continue-on-error：探測失敗唔應該拖垮今日份簡報。
+        if: github.event.client_payload.probe_sources == 'yes' || inputs.probe_sources == 'yes'
+        continue-on-error: true
+        run: python -u scripts/probe_futures_minute.py | tee probe-futures-sources.log
+
+      - name: Run briefing generator
+        env:
+          BRIEFING_DATE: ${{ github.event.client_payload.briefing_date || inputs.briefing_date || '' }}
+          COLLECT_ONLY: ${{ github.event.client_payload.collect_only || inputs.collect_only || 'no' }}
+        run: |
+          if [ "$COLLECT_ONLY" = "yes" ]; then
+            python main.py --collect-only
+          else
+            python main.py
+          fi
+
+      - name: Prune old outputs（控制仓库与 artifact 体积，不改变生成逻辑）
+        # 产物约 200KB/天（briefing.md+html+data.json+reasoning）。output/ 会被提交回仓库，
+        # 不清理的话：仓库每年 +70MB（git 历史永久保留），而每次上传的 artifact 又包含
+        # 全部历史日期 → 第 N 天单个 artifact ≈ 0.1MB×N，90 天累计可达 ~400MB
+        # （私有仓库 Free 版 artifact 存储只有 500MB）。保留最近 20 个交易日即可。
+        run: |
+          if [ -d output ]; then
+            ls -1 output | sort | head -n -20 | xargs -r -I{} rm -rf "output/{}"
+            echo "kept: $(ls -1 output | tr '\n' ' ')"
+          fi
+
+      - name: Upload briefing artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: briefing-${{ github.run_id }}
+          path: output/
+          retention-days: 14        # 默认 90 天；14 天足够排查，也把存储压到 ~30MB
+          if-no-files-found: error
+
+      - name: Commit output & state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add output/ state/ || true
+          # v4.8.3：HKEX 衍生品**派生檔**都要 commit（原始 RP006 zip 2.5MB/日已喺 .gitignore 排咗）。
+          # 冇呢兩個檔 → 參與者持倉永遠得返兩週、IV 分位永遠靠種子，積唔到日頻歷史。
+          git add -f options_data/hkex/iv_daily.csv options_data/hkex/participant_oi.json || true
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "briefing: $(TZ=Asia/Shanghai date +%Y-%m-%d)" || true
+            # 远端可能已有新 commit（并发/手动推送）：先 rebase 再推。
+            # rebase 中途冲突会停在中间态，必须 abort 并跳过 push，避免推半成品。
+            if ! git pull --rebase origin "${GITHUB_REF_NAME}"; then
+              git rebase --abort 2>/dev/null || true
+              echo "rebase failed, skip push"
+              exit 0
+            fi
+            git push origin "HEAD:${GITHUB_REF_NAME}" || echo "push failed (non-fatal)"
+          fi
+
+      - name: Notify Discord on CI failure (generation succeeded but upload/commit failed)
+        # 生成失败已由 main.py 直接告警（带异常详情）；这里只在产物已生成、
+        # 但 upload/commit 阶段失败时兜底，避免重复告警
+        if: failure() && hashFiles('output/**') != ''
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          curl -s -o /dev/null -w "discord alert http %{http_code}\n" -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"username\":\"港股盤前簡報\",\"content\":\"⚠️ 今日港股盤前簡報已生成但提交/上傳階段失敗（${{ github.run_id }}），詳情見 Actions 日誌\"}" \
+            "${DISCORD_WEBHOOK_URL}"
